@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>AI 影像藝術工作站 - 混合引擎版</title>
+    <script async src="https://docs.opencv.org/4.5.4/opencv.js" type="text/javascript"></script>
+    <style>
+        :root { --primary: #6366f1; --bg: #f8fafc; --card: #ffffff; }
+        body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); margin: 0; padding: 20px; color: #1e293b; }
+        .container { max-width: 1400px; margin: 0 auto; }
+        .status-bar { padding: 12px; border-radius: 8px; margin-bottom: 20px; font-weight: bold; text-align: center; }
+        .loading { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+        .ready { background: #d1fae5; color: #065f46; border: 1px solid #a7f3d0; }
+        .upload-area { background: var(--card); border: 2px dashed #cbd5e1; padding: 40px; border-radius: 12px; text-align: center; cursor: pointer; margin-bottom: 30px; }
+        .results-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 25px; }
+        .card { background: var(--card); padding: 20px; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); }
+        canvas { width: 100%; height: auto; border-radius: 10px; background: #eee; min-height: 200px; }
+        .control-group { background: #f8fafc; padding: 12px; border-radius: 8px; margin-top: 10px; }
+        input[type="range"] { width: 100%; accent-color: var(--primary); cursor: pointer; }
+        .download-btn { margin-top: 10px; width: 100%; padding: 8px; background: var(--primary); color: white; border: none; border-radius: 6px; cursor: pointer; }
+        input[type="file"] { display: none; }
+        h3 { margin-top: 0; font-size: 1.1rem; color: var(--primary); }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>🎨 影像藝術濾鏡工作站</h1>
+    <div id="status" class="status-bar loading">⏳ 正在載入 OpenCV 引擎...</div>
+
+    <div class="upload-area" id="dropZone">
+        <p id="uploadText">📸 點擊選擇或拖入圖片 (混合引擎穩定版)</p>
+        <input type="file" id="fileInput" accept="image/*">
+    </div>
+
+    <div class="results-grid">
+        <div class="card"><h3>原始圖片</h3><canvas id="canvasInput"></canvas></div>
+        
+        <div class="card"><h3>高斯平滑 (OpenCV)</h3><canvas id="canvasBlur"></canvas>
+            <div class="control-group"><input type="range" id="blurSlider" min="1" max="99" step="2" value="9"></div>
+        </div>
+
+        <div class="card"><h3>線條提取 (OpenCV)</h3><canvas id="canvasEdges"></canvas>
+            <div class="control-group"><input type="range" id="edgeSlider" min="10" max="250" step="1" value="100"></div>
+        </div>
+
+        <div class="card"><h3>藝術素描 (OpenCV)</h3><canvas id="canvasSketch"></canvas>
+            <div class="control-group"><input type="range" id="sketchSlider" min="3" max="71" step="2" value="21"></div>
+        </div>
+
+        <div class="card"><h3>色塊海報化 (Native JS)</h3><canvas id="canvasPost"></canvas>
+            <div class="control-group"><input type="range" id="postSlider" min="2" max="16" step="1" value="4"></div>
+        </div>
+
+        <div class="card"><h3>負片強度 (Native JS)</h3><canvas id="canvasNeg"></canvas>
+            <div class="control-group"><input type="range" id="negSlider" min="0" max="100" step="1" value="100"></div>
+        </div>
+    </div>
+</div>
+
+<script type="text/javascript">
+    let originalImage = null; // 儲存 HTML Image 物件
+
+    var Module = {
+        onRuntimeInitialized() {
+            document.getElementById('status').innerText = '✅ 引擎與混合套件已就緒！';
+            document.getElementById('status').className = 'status-bar ready';
+            document.getElementById('fileInput').disabled = false;
+        }
+    };
+
+    const fileInput = document.getElementById('fileInput');
+    const dropZone = document.getElementById('dropZone');
+
+    dropZone.onclick = () => fileInput.click();
+    fileInput.onchange = (e) => { if(e.target.files[0]) loadImage(e.target.files[0]); };
+
+    function loadImage(file) {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            originalImage = new Image();
+            originalImage.onload = () => {
+                // 初始化原始畫布
+                const canvas = document.getElementById('canvasInput');
+                canvas.width = originalImage.width;
+                canvas.height = originalImage.height;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(originalImage, 0, 0);
+                
+                updateAll();
+                document.getElementById('uploadText').innerText = `已載入: ${file.name}`;
+            };
+            originalImage.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+    }
+
+    document.querySelectorAll('input[type="range"]').forEach(input => {
+        input.addEventListener('change', updateAll);
+    });
+
+    function updateAll() {
+        if (!originalImage) return;
+
+        // --- 1. OpenCV 運算區 (處理複雜濾鏡) ---
+        if (typeof cv !== 'undefined' && cv.Mat) {
+            let src = cv.imread(originalImage);
+            
+            // 高斯平滑
+            let blurDst = new cv.Mat();
+            let bSize = parseInt(document.getElementById('blurSlider').value);
+            cv.GaussianBlur(src, blurDst, new cv.Size(bSize, bSize), 0, 0);
+            cv.imshow('canvasBlur', blurDst);
+            blurDst.delete();
+
+            // 線條提取
+            let edgeDst = new cv.Mat();
+            let eThresh = parseInt(document.getElementById('edgeSlider').value);
+            cv.cvtColor(src, edgeDst, cv.COLOR_RGBA2GRAY);
+            cv.Canny(edgeDst, edgeDst, eThresh, eThresh * 2, 3);
+            cv.bitwise_not(edgeDst, edgeDst);
+            cv.imshow('canvasEdges', edgeDst);
+            edgeDst.delete();
+
+            // 素描
+            let gray = new cv.Mat(), inv = new cv.Mat(), sBlur = new cv.Mat(), sketch = new cv.Mat();
+            let sSize = parseInt(document.getElementById('sketchSlider').value);
+            cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+            cv.bitwise_not(gray, inv);
+            cv.GaussianBlur(inv, sBlur, new cv.Size(sSize, sSize), 0);
+            cv.bitwise_not(sBlur, sBlur);
+            cv.divide(gray, sBlur, sketch, 256.0);
+            cv.imshow('canvasSketch', sketch);
+            src.delete(); gray.delete(); inv.delete(); sBlur.delete(); sketch.delete();
+        }
+
+        // --- 2. 原生 JavaScript 運算區 (確保穩定性) ---
+        processNativeFilters();
+    }
+
+    function processNativeFilters() {
+        const canvasInput = document.getElementById('canvasInput');
+        const width = canvasInput.width;
+        const height = canvasInput.height;
+
+        // 建立臨時畫布取得像素數據
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = width;
+        tempCanvas.height = height;
+        const tempCtx = tempCanvas.getContext('2d');
+        tempCtx.drawImage(originalImage, 0, 0);
+        
+        // --- 色塊化處理 (Native JS) ---
+        const postCanvas = document.getElementById('canvasPost');
+        postCanvas.width = width;
+        postCanvas.height = height;
+        const postCtx = postCanvas.getContext('2d');
+        const postData = tempCtx.getImageData(0, 0, width, height);
+        const pLevels = parseInt(document.getElementById('postSlider').value);
+        const step = 256 / pLevels;
+
+        for (let i = 0; i < postData.data.length; i += 4) {
+            postData.data[i]     = Math.floor(postData.data[i] / step) * step + step/2;     // R
+            postData.data[i + 1] = Math.floor(postData.data[i + 1] / step) * step + step/2; // G
+            postData.data[i + 2] = Math.floor(postData.data[i + 2] / step) * step + step/2; // B
+        }
+        postCtx.putImageData(postData, 0, 0);
+
+        // --- 負片強度處理 (Native JS) ---
+        const negCanvas = document.getElementById('canvasNeg');
+        negCanvas.width = width;
+        negCanvas.height = height;
+        const negCtx = negCanvas.getContext('2d');
+        const negData = tempCtx.getImageData(0, 0, width, height);
+        const nWeight = parseInt(document.getElementById('negSlider').value) / 100;
+
+        for (let i = 0; i < negData.data.length; i += 4) {
+            const r = negData.data[i];
+            const g = negData.data[i+1];
+            const b = negData.data[i+2];
+            // 混合公式: 原始 * (1-權重) + 反轉 * 權重
+            negData.data[i]     = r * (1 - nWeight) + (255 - r) * nWeight;
+            negData.data[i + 1] = g * (1 - nWeight) + (255 - g) * nWeight;
+            negData.data[i + 2] = b * (1 - nWeight) + (255 - b) * nWeight;
+        }
+        negCtx.putImageData(negData, 0, 0);
+    }
+</script>
+</body>
+</html>
